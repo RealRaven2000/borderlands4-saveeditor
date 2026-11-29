@@ -10,7 +10,7 @@ use eframe::egui::{self, Color32, RichText};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum View {
     Backpack,
     LostLoot,
@@ -83,6 +83,61 @@ pub fn equip_slot_label(n: usize) -> &'static str {
     }
 }
 
+fn equip_target_slot(doc: &bl4core::yaml::Node, kind: &str, equipped: &HashMap<String, usize>) -> Result<usize, &'static str> {
+    let unlocked: Vec<usize> = doc
+        .get("state.inventory.equip_slots_unlocked")
+        .and_then(|n| n.as_seq())
+        .map(|s| s.items.iter().filter_map(|n| n.as_i64().and_then(|v| usize::try_from(v).ok())).collect())
+        .unwrap_or_default();
+    let occupied: Vec<usize> = equipped.values().copied().collect();
+    let fixed = match kind {
+        "weapon" | "heavy" => None,
+        "shield" => Some(4),
+        "grenade" => Some(5),
+        "repkit" => Some(6),
+        "enhancement" => Some(7),
+        "classmod" => Some(8),
+        _ => return Err("This item type cannot be equipped from the editor"),
+    };
+    if let Some(slot) = fixed {
+        if slot >= 6 && !unlocked.contains(&slot) {
+            return Err("This equipment slot is locked; unlock it on the Character page first");
+        }
+        return Ok(slot);
+    }
+
+    let mut slots = vec![0, 1];
+    slots.extend([2, 3].into_iter().filter(|slot| unlocked.contains(slot)));
+    if let Some(slot) = slots.iter().find(|slot| !occupied.contains(slot)) {
+        Ok(*slot)
+    } else {
+        Err("All unlocked weapon slots are occupied; unequip one first")
+    }
+}
+
+fn equip_toggle_button(ui: &mut egui::Ui, equipped: bool, enabled: bool, tooltip: &str) -> egui::Response {
+    let label = if equipped { "Unequip" } else { "Equip" };
+    let fill = if equipped { Color32::from_rgb(35, 105, 180) } else { Color32::from_rgb(210, 120, 25) };
+    let button = egui::Button::new(RichText::new(label).color(Color32::WHITE).strong())
+        .fill(fill)
+        .corner_radius(egui::CornerRadius::same(4));
+    ui.scope(|ui| {
+        // Remove the button's vertical padding so its text baseline lines up
+        // with the neighboring status label on the compact equipment row.
+        ui.spacing_mut().button_padding.y = 0.0;
+        let response = ui.add_enabled(enabled, button);
+        if response.hovered() && enabled {
+            ui.painter().rect_stroke(
+                response.rect,
+                egui::CornerRadius::same(4),
+                egui::Stroke::new(1.0, Color32::WHITE),
+                egui::StrokeKind::Inside,
+            );
+        }
+        response.on_hover_text(tooltip)
+    }).inner
+}
+
 fn marker(info: Option<&ItemInfo>) -> (&'static str, Color32, String) {
     match info {
         None => ("✖", Color32::from_rgb(255, 80, 80), "Serial cannot be decoded".into()),
@@ -113,6 +168,27 @@ pub fn inventory(app: &mut App, ui: &mut egui::Ui, view: View) {
     };
     // equipped first, ordered by equip slot
     list.sort_by_key(|i| (equipped.get(&i.serial).copied().unwrap_or(99), i.container == Container::Unknown, i.slot));
+    let scope = app
+        .sess
+        .as_ref()
+        .and_then(|s| match which {
+            Which::Character => s.character.as_ref(),
+            Which::Profile => s.profile.as_ref(),
+        })
+        .map(|sf| format!("{}::{view:?}", sf.path.display()));
+    if let Some(scope) = &scope {
+        if app.item_selection_scope.as_deref() != Some(scope) {
+            if let Some(previous) = app.item_selection_scope.replace(scope.clone()) {
+                app.item_selections.insert(previous, app.items.sel.clone());
+            }
+            app.items.sel = app
+                .item_selections
+                .get(scope)
+                .cloned()
+                .flatten()
+                .filter(|path| list.iter().any(|it| &it.path == path));
+        }
+    }
     if let Some(n) = app.items.select_index.take() {
         if let Some(it) = list.get(n) {
             app.items.sel = Some(it.path.clone());
@@ -181,6 +257,9 @@ pub fn inventory(app: &mut App, ui: &mut egui::Ui, view: View) {
             });
         });
     });
+    if let Some(scope) = scope {
+        app.item_selections.insert(scope, app.items.sel.clone());
+    }
 }
 
 fn item_list(app: &mut App, ui: &mut egui::Ui, list: &[InvItem], equipped: &HashMap<String, usize>, view: View) {
@@ -212,6 +291,9 @@ fn item_list(app: &mut App, ui: &mut egui::Ui, list: &[InvItem], equipped: &Hash
             let rc = info.map(|i| rarity_color(i.rarity)).unwrap_or(Color32::GRAY);
             let resp = ui
                 .horizontal(|ui| {
+                    if view == View::Bank {
+                        ui.label(RichText::new(format!("{}.", it.slot)).weak().small());
+                    }
                     if let Some(i) = info {
                         let mfr = app.db.category(i.category).and_then(|c| c.mfr.clone());
                         let key = app.db.category(i.category).map(|c| c.key.clone()).unwrap_or_default();
@@ -319,6 +401,14 @@ fn item_editor(app: &mut App, ui: &mut egui::Ui, it: &InvItem, which: Which, equ
     let rc = rarity_color(info.rarity);
     let cat = app.db.category(info.category).cloned();
     let mfr = cat.as_ref().and_then(|c| c.mfr.clone());
+    let is_equipped = equipped.contains_key(&it.serial);
+    let equip_target = if it.container == Container::Backpack && !is_equipped && which == Which::Character {
+        app.sess.as_ref().and_then(|s| s.doc(which)).map(|doc| equip_target_slot(doc, &info.kind, equipped))
+    } else {
+        None
+    };
+    let mut equip_clicked = false;
+    let mut unequip_clicked = false;
 
     // ---- card
     egui::Frame::group(ui.style()).fill(Color32::from_rgb(28, 26, 34)).show(ui, |ui| {
@@ -326,7 +416,15 @@ fn item_editor(app: &mut App, ui: &mut egui::Ui, it: &InvItem, which: Which, equ
             let key = cat.as_ref().map(|c| c.key.clone()).unwrap_or_default();
             image(ui, app.icons.type_icon(&info.kind, &key, mfr.as_deref()), egui::vec2(150.0, 90.0), rc);
             ui.vertical(|ui| {
-                ui.label(RichText::new(&info.name).size(22.0).strong().color(rc));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&info.name).size(22.0).strong().color(rc));
+                    let copy_icon = egui::Image::from_bytes("bytes://copy.svg", include_bytes!("../assets/copy.svg"))
+                        .fit_to_exact_size(egui::vec2(16.0, 16.0))
+                        .tint(rc);
+                    if ui.add(egui::Button::image(copy_icon).frame(false)).on_hover_text("Copy serial code").clicked() {
+                        ui.ctx().copy_text(it.serial.clone());
+                    }
+                });
                 ui.label(RichText::new(format!("{} · {} · {}", info.rarity.label(), info.type_name, kind_label(&info.kind))).color(rc));
                 ui.horizontal(|ui| {
                     if let Some(l) = info.level {
@@ -338,6 +436,21 @@ fn item_editor(app: &mut App, ui: &mut egui::Ui, it: &InvItem, which: Which, equ
                     }
                     if let Some(s) = equipped.get(&it.serial) {
                         ui.label(RichText::new(format!("Equipped: {}", equip_slot_label(*s))).color(Color32::from_rgb(120, 200, 255)));
+                    }
+                    if it.container == Container::Backpack && which == Which::Character {
+                        if is_equipped {
+                            unequip_clicked = equip_toggle_button(ui, true, true, "Return this item to the backpack").clicked();
+                        } else if let Some(target) = &equip_target {
+                            match target {
+                                Ok(slot) => {
+                                    let tooltip = format!("Equip to {}", equip_slot_label(*slot));
+                                    equip_clicked = equip_toggle_button(ui, false, true, &tooltip).clicked();
+                                }
+                                Err(reason) => {
+                                    let _ = equip_toggle_button(ui, false, false, reason);
+                                }
+                            }
+                        }
                     }
                 });
                 for p in &info.parts {
@@ -374,6 +487,20 @@ fn item_editor(app: &mut App, ui: &mut egui::Ui, it: &InvItem, which: Which, equ
             });
         }
     });
+
+    if equip_clicked {
+        if let Some(Ok(slot)) = equip_target {
+            let it2 = it.clone();
+            app.edit(which, |d| {
+                let _ = save::equip_backpack_item(d, &it2, slot);
+            });
+            app.info(format!("Equipped to {}", equip_slot_label(slot)));
+        }
+    } else if unequip_clicked {
+        let it2 = it.clone();
+        app.edit(which, |d| save::unequip_to_backpack(d, &it2));
+        app.info("Unequipped to backpack");
+    }
 
     // ---- validity
     ui.add_space(4.0);

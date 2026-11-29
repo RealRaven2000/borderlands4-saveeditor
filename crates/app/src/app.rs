@@ -126,6 +126,10 @@ pub struct App {
     running_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub log: Vec<(Level, String)>,
     pub items: ItemsState,
+    /// Item selections keyed by save file and inventory view; kept only for
+    /// this app session so switching saves restores each view independently.
+    pub item_selections: HashMap<String, Option<String>>,
+    pub item_selection_scope: Option<String>,
     pub pages: PagesState,
     /// mission set -> missions (from the game data)
     pub set_missions: HashMap<String, Vec<String>>,
@@ -174,6 +178,8 @@ impl App {
             },
             log: vec![],
             items: ItemsState::default(),
+            item_selections: HashMap::new(),
+            item_selection_scope: None,
             pages: PagesState::default(),
             set_missions,
             screenshot: opts.screenshot.clone(),
@@ -316,7 +322,9 @@ impl App {
         if self.game_running {
             self.warn("Borderlands 4 is running: you can look and edit, but saving is blocked until the game is closed (it would overwrite your changes).");
         }
-        self.tab = if character.is_some() { Tab::Character } else { Tab::Bank };
+        if let Some(scope) = self.item_selection_scope.take() {
+            self.item_selections.insert(scope, self.items.sel.clone());
+        }
         self.items = ItemsState::default();
         self.pages = PagesState::default();
         let _ = dir;
@@ -655,18 +663,19 @@ impl App {
         .filter(|x| x.1)
         .map(|x| x.0)
         .collect();
-        if !tabs.contains(&self.tab) {
-            self.tab = tabs[0];
-        }
+        // Keep the user's tab preference across saves. A tab may be temporarily
+        // unavailable (for example Backpack with a profile-only save), so show
+        // the first available tab without overwriting that preference.
+        let visible_tab = if tabs.contains(&self.tab) { self.tab } else { tabs[0] };
         ui.horizontal(|ui| {
             for t in &tabs {
-                if ui.selectable_label(self.tab == *t, RichText::new(t.label()).size(15.0)).clicked() {
+                if ui.selectable_label(visible_tab == *t, RichText::new(t.label()).size(15.0)).clicked() {
                     self.tab = *t;
                 }
             }
         });
         ui.separator();
-        match self.tab {
+        match visible_tab {
             Tab::Character => crate::pages::character(self, ui),
             Tab::Currency => crate::pages::currency(self, ui),
             Tab::Progression => crate::pages::progression(self, ui),

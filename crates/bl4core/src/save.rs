@@ -854,6 +854,93 @@ pub fn remove_item(doc: &mut Node, item: &InvItem) {
     }
 }
 
+/// Unequip every equipped copy sharing a backpack item's serial, leaving the
+/// backpack entries available as ordinary inventory items. The save format
+/// links equipped copies to backpack items by serial, so identical serials
+/// cannot be unequipped independently.
+pub fn unequip_to_backpack(doc: &mut Node, item: &InvItem) {
+    if item.container != Container::Backpack {
+        return;
+    }
+    let serial = item.serial.clone();
+    unequip_serial(doc, &serial);
+    let paths: Vec<String> = list_items(doc)
+        .into_iter()
+        .filter(|other| other.container == Container::Backpack && other.serial == serial)
+        .map(|other| other.path)
+        .collect();
+    for path in paths {
+        if let Some(Node::Map(m)) = doc.get_mut(&path) {
+            m.remove("flags");
+        }
+    }
+}
+
+/// Equip a backpack item in one loadout slot, returning any previous item in
+/// that slot to the backpack. Matching serial copies remain linked, as in the
+/// game's inventory format.
+pub fn equip_backpack_item(doc: &mut Node, item: &InvItem, slot: usize) -> Result<(), &'static str> {
+    if item.container != Container::Backpack || slot > 8 {
+        return Err("Only backpack items can be equipped in a valid loadout slot");
+    }
+    let serial = item.serial.clone();
+    let state_flags = item.state_flags.unwrap_or(1);
+    if !list_items(doc).iter().any(|other| other.container == Container::Backpack && other.serial == serial) {
+        return Err("The backpack item could not be found in the save");
+    }
+
+    let slot_key = format!("slot_{slot}");
+    let old_serials: Vec<String> = doc
+        .get(EQUIPPED)
+        .and_then(|n| n.as_map())
+        .and_then(|m| m.get(&slot_key))
+        .and_then(Node::as_seq)
+        .map(|s| s.items.iter().filter_map(|n| n.get("serial").and_then(Node::as_str).map(str::to_owned)).collect())
+        .unwrap_or_default();
+
+    if let Some(Node::Map(equipped)) = doc.get_mut(EQUIPPED) {
+        equipped.remove(&slot_key);
+    }
+
+    // Clear the old item's equipped flag only when no other loadout slot still
+    // references that serial.
+    let still_equipped: Vec<String> = doc
+        .get(EQUIPPED)
+        .and_then(Node::as_map)
+        .into_iter()
+        .flat_map(|m| m.entries.iter())
+        .flat_map(|(_, n)| n.as_seq().into_iter().flat_map(|s| s.items.iter()))
+        .filter_map(|n| n.get("serial").and_then(Node::as_str).map(str::to_owned))
+        .collect();
+    for old in old_serials {
+        if old != serial && !still_equipped.iter().any(|s| s == &old) {
+            for old_item in list_items(doc).into_iter().filter(|i| i.container == Container::Backpack && i.serial == old) {
+                if let Some(Node::Map(m)) = doc.get_mut(&old_item.path) {
+                    m.remove("flags");
+                }
+            }
+        }
+    }
+
+    for matching in list_items(doc).into_iter().filter(|i| i.container == Container::Backpack && i.serial == serial) {
+        if let Some(Node::Map(m)) = doc.get_mut(&matching.path) {
+            m.insert("flags", Node::str("1"));
+            m.insert("state_flags", Node::str(state_flags.to_string()));
+        }
+    }
+
+    let mut equipped_item = Map::default();
+    equipped_item.insert("serial", Node::str(serial));
+    equipped_item.insert("flags", Node::str("1"));
+    equipped_item.insert("state_flags", Node::str(state_flags.to_string()));
+    let mut items = Seq::default();
+    items.items.push(Node::Map(equipped_item));
+    if let Node::Map(m) = doc.ensure(EQUIPPED) {
+        m.insert(slot_key, Node::Seq(items));
+    }
+    Ok(())
+}
+
 fn unequip_serial(doc: &mut Node, serial: &str) {
     if let Some(Node::Map(m)) = doc.get_mut(EQUIPPED) {
         m.entries.retain(|(_, v)| {
