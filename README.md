@@ -73,20 +73,8 @@ part's modifiers are listed when you hover its id in the parts table.
 
 The embedded database was generated from the game files installed when the
 editor was built, **including installed mod paks** (their parts are flagged
-"only exists with a mod installed"). After a game patch, regenerate it:
-
-```
-python tools/extract_game_data.py build/gamedata/installed
-python tools/extract_game_data.py build/gamedata/vanilla --vanilla
-python tools/build_db.py
-```
-
-then either rebuild the exe, or copy `data/bl4db.json.gz` next to
-`BL4SaveEditor.exe`: a database file there overrides the embedded one.
-
-Requirements for regenerating: Python 3.11, `oo2core_9_win64.dll` (Oodle,
-shipped with retoc) and the `bl4.exe` NCS parser built from
-[monokrome/bl4](https://github.com/monokrome/bl4) (`cargo build --release -p bl4-cli`).
+"only exists with a mod installed"). For prerequisites, extraction steps,
+and how to test a database after a game patch, see [Building your own game database](docs/BUILDING-DATABASE.md).
 
 ## Building
 
