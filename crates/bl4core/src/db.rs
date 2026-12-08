@@ -482,3 +482,15 @@ pub fn allowed_pools(kind: &str) -> &'static [u32] {
         _ => &[],
     }
 }
+
+/// Whether an item kind may use a part from a shared pool.
+/// Firmware can be transferred between gadget kinds, and the save may retain
+/// the source gadget pool in the part reference.
+pub fn pool_part_allowed(kind: &str, pool: u32, slot: &str) -> bool {
+    if allowed_pools(kind).contains(&pool) {
+        return true;
+    }
+    matches!(kind, "heavy" | "grenade" | "shield" | "repkit" | "enhancement" | "classmod")
+        && slot == "firmware"
+        && matches!(pool, 234 | 243 | 244 | 245 | 246 | 247)
+}

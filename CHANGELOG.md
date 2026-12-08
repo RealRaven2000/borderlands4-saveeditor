@@ -46,6 +46,10 @@
 - Remember the selected tab when opening another save, including across tabs temporarily unavailable for profile-only saves.
 - Add a copy-serial button beside the selected item's name.
 
+## 1.0.3
+
+- Accept transferred firmware parts from any gadget firmware pool during item validation.
+
 ## 1.0.2
 
 - Bank entries show their slot number to make save-validation warnings easier to locate.

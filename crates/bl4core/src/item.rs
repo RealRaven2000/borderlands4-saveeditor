@@ -1,7 +1,7 @@
 //! Item analysis: what a serial is (name, type, rarity, element, parts) and
 //! whether the game would accept it.
 
-use crate::db::{allowed_pools, multi_slot, pool_slots, Category, Db, Part};
+use crate::db::{allowed_pools, multi_slot, pool_part_allowed, pool_slots, Category, Db, Part};
 use crate::serial::{PartRef, Serial};
 use std::collections::{BTreeMap, HashSet};
 
@@ -214,7 +214,7 @@ pub fn analyze(db: &Db, s: &Serial) -> ItemInfo {
         resolved.push(p);
         match p {
             Some(p) => {
-                if r.cat != cat_id && !pools.contains(&r.cat) {
+                if r.cat != cat_id && !pool_part_allowed(&kind, r.cat, &p.s) {
                     issues.push(Issue {
                         sev: Severity::Error,
                         msg: format!("Part {} comes from category {} which this item type cannot use", p.k, r.cat),
