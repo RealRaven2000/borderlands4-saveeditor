@@ -37,6 +37,39 @@ pub struct ItemsState {
     new_cat: Option<u32>,
     new_comp: String,
     new_level: u32,
+    copied_serial: Option<(String, std::time::Instant)>,
+    duplicate_weapon: Option<DuplicateWeapon>,
+}
+
+#[derive(Clone)]
+struct DuplicateWeapon {
+    which: Which,
+    serial: String,
+    existing: InvItem,
+    matches: usize,
+}
+
+fn same_weapon_ignoring_level(left: &str, right: &str) -> bool {
+    if left == right { return true; }
+    let (Ok(mut left), Ok(mut right)) = (Serial::decode(left), Serial::decode(right)) else { return false };
+    left.set_level(1) && right.set_level(1) && left.toks == right.toks
+}
+
+#[cfg(test)]
+mod duplicate_tests {
+    use super::*;
+    use bl4core::serial::Tok;
+
+    fn weapon(level: u64, seed: u64) -> String {
+        Serial { toks: vec![Tok::Int(123), Tok::Soft, Tok::Int(0), Tok::Soft, Tok::Int(1), Tok::Soft, Tok::Int(level), Tok::Sep, Tok::Int(2), Tok::Soft, Tok::Int(seed), Tok::Sep], byte_len: 0 }.encode()
+    }
+
+    #[test]
+    fn duplicate_weapon_ignores_level_but_not_seed() {
+        assert!(same_weapon_ignoring_level(&weapon(10, 7), &weapon(70, 7)));
+        assert!(!same_weapon_ignoring_level(&weapon(10, 7), &weapon(10, 8)));
+        assert!(!same_weapon_ignoring_level(&weapon(10, 7), "invalid"));
+    }
 }
 
 impl ItemsState {
@@ -260,12 +293,14 @@ pub fn inventory(app: &mut App, ui: &mut egui::Ui, view: View) {
     if let Some(scope) = scope {
         app.item_selections.insert(scope, app.items.sel.clone());
     }
+    duplicate_weapon_dialog(app, ui.ctx());
 }
 
 fn item_list(app: &mut App, ui: &mut egui::Ui, list: &[InvItem], equipped: &HashMap<String, usize>, view: View) {
     let filter = app.items.filter.to_lowercase();
     egui::ScrollArea::vertical().id_salt("item_list").show(ui, |ui| {
         let mut last_header = None;
+        let mut rows = Vec::new();
         for it in list {
             let a = app.items.analyze(&app.db, &it.serial);
             let info = a.info.as_ref();
@@ -314,6 +349,30 @@ fn item_list(app: &mut App, ui: &mut egui::Ui, list: &[InvItem], equipped: &Hash
                 .inner;
             if resp.clicked() {
                 app.items.sel = Some(it.path.clone());
+                resp.request_focus();
+                ui.ctx().request_repaint();
+            }
+            rows.push((it.path.clone(), resp));
+        }
+        if matches!(view, View::Backpack | View::Bank) {
+            if let Some(index) = rows.iter().position(|(_, response)| response.has_focus()) {
+                ui.memory_mut(|memory| memory.set_focus_lock_filter(rows[index].1.id, egui::EventFilter {
+                    vertical_arrows: true,
+                    ..Default::default()
+                }));
+                let direction = ui.input_mut(|input| {
+                    if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) { -1 }
+                    else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) { 1 }
+                    else { 0 }
+                });
+                if direction != 0 {
+                    let next = (index as isize + direction).clamp(0, rows.len() as isize - 1) as usize;
+                    let (path, response) = &rows[next];
+                    app.items.sel = Some(path.clone());
+                    response.request_focus();
+                    response.scroll_to_me(Some(egui::Align::Center));
+                    ui.ctx().request_repaint();
+                }
             }
         }
         if list.is_empty() {
@@ -421,8 +480,21 @@ fn item_editor(app: &mut App, ui: &mut egui::Ui, it: &InvItem, which: Which, equ
                     let copy_icon = egui::Image::from_bytes("bytes://copy.svg", include_bytes!("../assets/copy.svg"))
                         .fit_to_exact_size(egui::vec2(16.0, 16.0))
                         .tint(rc);
-                    if ui.add(egui::Button::image(copy_icon).frame(false)).on_hover_text("Copy serial code").clicked() {
+                    let response = ui.add(egui::Button::image(copy_icon).frame(false));
+                    if response.clicked() {
                         ui.ctx().copy_text(it.serial.clone());
+                        app.items.copied_serial = Some((it.path.clone(), std::time::Instant::now()));
+                    }
+                    let remaining = app.items.copied_serial.as_ref().and_then(|(path, at)| {
+                        (path == &it.path).then(|| std::time::Duration::from_secs(2).saturating_sub(at.elapsed()))
+                    }).filter(|remaining| !remaining.is_zero());
+                    if let Some(remaining) = remaining {
+                        egui::Tooltip::for_widget(&response).show(|ui| {
+                            ui.label(RichText::new("Serial code copied!").strong());
+                        });
+                        ui.ctx().request_repaint_after(remaining);
+                    } else {
+                        response.on_hover_text("Copy serial code");
                     }
                 });
                 ui.label(RichText::new(format!("{} · {} · {}", info.rarity.label(), info.type_name, kind_label(&info.kind))).color(rc));
@@ -794,8 +866,23 @@ fn add_item_panel(app: &mut App, ui: &mut egui::Ui, view: View) {
                 }
                 let blocked = i.issues.iter().any(|x| x.sev == Severity::Error);
                 if ui.add_enabled(!blocked, egui::Button::new("Add item")).on_disabled_hover_text("The game would reject this item").clicked() {
-                    add_serial(app, which, &paste);
-                    app.items.paste.clear();
+                    let duplicates: Vec<_> = if matches!(i.kind.as_str(), "weapon" | "heavy") {
+                        app.sess.as_ref().and_then(|s| s.doc(which)).map(|doc| {
+                            save::list_items(doc).into_iter().filter(|existing| {
+                                let in_destination = match which {
+                                    Which::Character => existing.container == Container::Backpack,
+                                    Which::Profile => existing.container == Container::Bank,
+                                };
+                                in_destination && same_weapon_ignoring_level(&paste, &existing.serial)
+                            }).collect()
+                        }).unwrap_or_default()
+                    } else { Vec::new() };
+                    if let Some(existing) = duplicates.first() {
+                        app.items.duplicate_weapon = Some(DuplicateWeapon { which, serial: paste.clone(), existing: existing.clone(), matches: duplicates.len() });
+                    } else {
+                        add_serial(app, which, &paste);
+                        app.items.paste.clear();
+                    }
                 }
             }
             None => {
@@ -869,6 +956,45 @@ fn add_item_panel(app: &mut App, ui: &mut egui::Ui, view: View) {
                 None => app.error("Could not build that item"),
             }
         }
+    });
+}
+
+fn duplicate_weapon_dialog(app: &mut App, ctx: &egui::Context) {
+    let Some(pending) = app.items.duplicate_weapon.clone() else { return };
+    egui::Modal::new(egui::Id::new("duplicate_weapon")).show(ctx, |ui| {
+        ui.heading("Duplicate Weapon found in Profile!");
+        ui.label(format!("A matching weapon is already in {} slot {}. Overwrite it with the pasted weapon?", pending.existing.container.label(), pending.existing.slot));
+        if pending.matches > 1 {
+            ui.label(format!("{} matches found; Overwrite replaces the first match.", pending.matches));
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Overwrite").clicked() {
+                app.edit(pending.which, |doc| {
+                    let items = save::list_items(doc);
+                    let same_backpack = items.iter().filter(|item| item.container == Container::Backpack && item.serial == pending.existing.serial).count();
+                    doc.set_scalar(&format!("{}.serial", pending.existing.path), &pending.serial);
+                    if pending.existing.container == Container::Backpack && same_backpack == 1 {
+                        for item in items.iter().filter(|item| item.container == Container::Equipped && item.serial == pending.existing.serial) {
+                            doc.set_scalar(&format!("{}.serial", item.path), &pending.serial);
+                        }
+                    }
+                });
+                app.items.invalidate();
+                app.items.paste.clear();
+                app.items.duplicate_weapon = None;
+                app.info("Existing weapon overwritten");
+            }
+            if ui.button("Add anyway").clicked() {
+                if app.has_room(pending.which) {
+                    add_serial(app, pending.which, &pending.serial);
+                    app.items.paste.clear();
+                    app.items.duplicate_weapon = None;
+                }
+            }
+            if ui.button("Cancel").clicked() {
+                app.items.duplicate_weapon = None;
+            }
+        });
     });
 }
 

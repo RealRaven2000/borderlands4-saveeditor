@@ -10,6 +10,8 @@ use eframe::egui::{self, Color32, RichText};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+const UNSAVED_COLOR: Color32 = Color32::from_rgb(125, 25, 30);
+
 #[derive(Default)]
 pub struct StartOptions {
     pub open: Option<PathBuf>,
@@ -527,7 +529,13 @@ impl App {
                 }
             }
             let can_save = self.sess.is_some() && !self.game_running;
-            let save_btn = ui.add_enabled(can_save, egui::Button::new(if self.any_dirty() { "Save *" } else { "Save" }));
+            let dirty = self.any_dirty();
+            let button = if dirty {
+                egui::Button::new(RichText::new("Save *").strong().color(Color32::WHITE)).fill(UNSAVED_COLOR)
+            } else {
+                egui::Button::new("Save")
+            };
+            let save_btn = ui.add_enabled(can_save, button);
             if save_btn.clicked() || (can_save && ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::S))) {
                 self.request_save();
             }
@@ -722,7 +730,14 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ui, |ui| self.central(ui));
 
         if let Some(p) = self.confirm_discard.clone() {
-            egui::Window::new("Unsaved changes").collapsible(false).resizable(false).show(ui.ctx(), |ui| {
+            let red = UNSAVED_COLOR;
+            let frame = egui::Frame::window(&ui.ctx().global_style()).stroke(egui::Stroke::new(2.0, red));
+            egui::Window::new("Unsaved changes").title_bar(false).resizable(false).frame(frame).show(ui.ctx(), |ui| {
+                ui.set_min_width(360.0);
+                egui::Frame::new().fill(red).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(RichText::new("Unsaved changes").strong().color(Color32::WHITE));
+                });
                 ui.label("The open save has unsaved changes. Discard them?");
                 ui.horizontal(|ui| {
                     if ui.button("Discard and open").clicked() {

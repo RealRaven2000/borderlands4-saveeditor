@@ -1,5 +1,55 @@
 # Changelog
 
+## 1.0.14
+
+- Keep keyboard focus and the selected item together during arrow-key navigation.
+
+## 1.0.13
+
+- Navigate visible backpack and bank items with the up and down arrow keys after selecting an item.
+
+## 1.0.12
+
+- Highlight the Save button in red when there are unsaved changes.
+
+## 1.0.11
+
+- Warn when adding a duplicate weapon to a backpack or bank, including when its level differs.
+- Highlight the unsaved-changes dialog with a red title bar and border.
+
+## 1.0.10
+
+- Show a brief confirmation when copying an item's serial code.
+
+## 1.0.9
+
+- Remember the selected item separately for each save and Backpack, Bank or Lost Loot view during the app session.
+
+## 1.0.8
+
+- Align Equip/Unequip button text with the item status line.
+
+## 1.0.7
+
+- Add an Equip/Unequip toggle beside the selected item's equipment status.
+
+## 1.0.6
+
+- Add an action to unequip matching backpack items while keeping them in inventory.
+
+## 1.0.5
+
+- Replace the unsupported copy glyph with a visible SVG copy icon.
+
+## 1.0.4
+
+- Remember the selected tab when opening another save, including across tabs temporarily unavailable for profile-only saves.
+- Add a copy-serial button beside the selected item's name.
+
+## 1.0.2
+
+- Bank entries show their slot number to make save-validation warnings easier to locate.
+
 ## 1.0.1
 
 - Level cap 70 (game update): characters above level 60 could not be saved,
